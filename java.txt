@@ -1,0 +1,386 @@
+javac -cp ".;lib/mysql-connector-j-9.6.0.jar" *.java
+java -cp ".;lib/mysql-connector-j-9.6.0.jar" TaskManagerUI
+
+
+
+
+
+
+
+import java.awt.*;
+import java.sql.SQLException;
+import java.text.SimpleDateFormat;
+import java.util.*;
+import javax.swing.*;
+import javax.swing.table.*;
+
+public class TaskManagerUI extends JFrame {
+
+    private ArrayList<Task> taskList = new ArrayList<>();
+    private DefaultTableModel tableModel;
+    private JTable table;
+    private String currentSort = "Priority";
+    private JLabel statusBar;   // Bottom status bar for DB feedback
+
+    // ----------------------------------------------------------------
+    //  Priority helper
+    // ----------------------------------------------------------------
+    private int priorityValue(String p) {
+        switch (p) {
+            case "High":   return 1;
+            case "Medium": return 2;
+            case "Low":    return 3;
+            default:       return 4;
+        }
+    }
+
+    // ----------------------------------------------------------------
+    //  Sort
+    // ----------------------------------------------------------------
+    private void sortTasks(String sortBy) {
+        taskList.sort((t1, t2) -> {
+            boolean c1 = t1.getStatus().equals("Completed");
+            boolean c2 = t2.getStatus().equals("Completed");
+            if (c1 != c2) return c1 ? 1 : -1;
+
+            switch (sortBy) {
+                case "Priority":
+                    int p1 = priorityValue(t1.getPriority());
+                    int p2 = priorityValue(t2.getPriority());
+                    if (p1 != p2) return Integer.compare(p1, p2);
+                    return t1.getDueDate().compareTo(t2.getDueDate());
+                case "Due Date":
+                    return t1.getDueDate().compareTo(t2.getDueDate());
+                case "Title (A-Z)":
+                    return t1.getTitle().compareToIgnoreCase(t2.getTitle());
+                case "Title (Z-A)":
+                    return t2.getTitle().compareToIgnoreCase(t1.getTitle());
+                case "Status":
+                    return t1.getStatus().compareToIgnoreCase(t2.getStatus());
+                case "ID":
+                    return Integer.compare(t1.getId(), t2.getId());
+                default:
+                    return 0;
+            }
+        });
+    }
+
+    // ----------------------------------------------------------------
+    //  Refresh table from in-memory list
+    // ----------------------------------------------------------------
+    private void refreshTable() {
+        tableModel.setRowCount(0);
+        SimpleDateFormat sdf = new SimpleDateFormat("MMM dd, yyyy  hh:mm a");
+        for (int i = 0; i < taskList.size(); i++) {
+            Task task = taskList.get(i);
+            tableModel.addRow(new Object[]{
+                i + 1,              // Display row number (always 1,2,3... no gaps)
+                task.getTitle(),
+                task.getPriority(),
+                task.getStatus(),
+                sdf.format(task.getDueDate())
+            });
+        }
+    }
+
+    // ----------------------------------------------------------------
+    //  Load all tasks from MySQL on startup
+    // ----------------------------------------------------------------
+    private void loadTasksFromDB() {
+        try {
+            taskList = TaskDAO.getAllTasks();
+            sortTasks(currentSort);
+            refreshTable();
+            setStatus("Connected to MySQL. " + taskList.size() + " task(s) loaded.", new Color(0, 130, 0));
+        } catch (SQLException e) {
+            setStatus("DB Error: " + e.getMessage(), Color.RED);
+            JOptionPane.showMessageDialog(this,
+                "Could not connect to MySQL:\n" + e.getMessage() +
+                "\n\nMake sure:\n" +
+                "  1. MySQL is running\n" +
+                "  2. Credentials in DatabaseManager.java are correct\n" +
+                "  3. mysql-connector-j.jar is in your classpath",
+                "Database Connection Failed", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    // ----------------------------------------------------------------
+    //  Get selected task by reading ID from the table row
+    // ----------------------------------------------------------------
+    private Task getTaskFromSelectedRow() {
+        int row = table.getSelectedRow();
+        if (row < 0 || row >= taskList.size()) return null;
+        return taskList.get(row);  // Row index matches taskList index directly
+    }
+
+    // ----------------------------------------------------------------
+    //  Status bar helper
+    // ----------------------------------------------------------------
+    private void setStatus(String msg, Color color) {
+        statusBar.setText(" " + msg);
+        statusBar.setForeground(color);
+    }
+
+    // ================================================================
+    //  Constructor — build UI
+    // ================================================================
+    public TaskManagerUI() {
+        setTitle("Advanced Task Manager ");
+        setSize(970, 600);
+        setDefaultCloseOperation(EXIT_ON_CLOSE);
+        setLocationRelativeTo(null);
+
+        // Close DB connection cleanly on exit
+        addWindowListener(new java.awt.event.WindowAdapter() {
+            public void windowClosing(java.awt.event.WindowEvent e) {
+                DatabaseManager.closeConnection();
+            }
+        });
+
+        JPanel panel = new JPanel(new BorderLayout());
+
+        // ── Heading ────────────────────────────────────────────────
+        JLabel heading = new JLabel("Task Manager System ", SwingConstants.CENTER);
+        heading.setFont(new Font("Arial", Font.BOLD, 22));
+        heading.setBorder(BorderFactory.createEmptyBorder(18, 10, 8, 10));
+        panel.add(heading, BorderLayout.NORTH);
+
+        // ── Form (left) ────────────────────────────────────────────
+        JPanel form = new JPanel(new GridBagLayout());
+        form.setBorder(BorderFactory.createTitledBorder("Add New Task"));
+        GridBagConstraints gbc = new GridBagConstraints();
+        gbc.insets = new Insets(8, 8, 8, 8);
+        gbc.fill   = GridBagConstraints.HORIZONTAL;
+
+        JTextField titleField = new JTextField(18);
+
+        String[] priorities = {"High", "Medium", "Low"};
+        JComboBox<String> priorityBox = new JComboBox<>(priorities);
+
+        SpinnerDateModel dateModel = new SpinnerDateModel(new Date(), null, null, Calendar.MINUTE);
+        JSpinner dateSpinner = new JSpinner(dateModel);
+        dateSpinner.setEditor(new JSpinner.DateEditor(dateSpinner, "MMM dd, yyyy  hh:mm a"));
+
+        JButton addBtn      = new JButton("Add Task");
+        JButton completeBtn = new JButton("Mark Complete");
+        JButton deleteBtn   = new JButton("Delete Task");
+        JButton refreshBtn  = new JButton("Refresh from DB");
+
+        // Style buttons
+        addBtn.setBackground(new Color(70, 130, 180));
+        addBtn.setForeground(Color.WHITE);
+        completeBtn.setBackground(new Color(60, 179, 113));
+        completeBtn.setForeground(Color.WHITE);
+        deleteBtn.setBackground(new Color(205, 92, 92));
+        deleteBtn.setForeground(Color.WHITE);
+        refreshBtn.setBackground(new Color(150, 150, 150));
+        refreshBtn.setForeground(Color.WHITE);
+
+        gbc.gridx = 0; gbc.gridy = 0; form.add(new JLabel("Title:"), gbc);
+        gbc.gridx = 1; form.add(titleField, gbc);
+
+        gbc.gridx = 0; gbc.gridy = 1; form.add(new JLabel("Priority:"), gbc);
+        gbc.gridx = 1; form.add(priorityBox, gbc);
+
+        gbc.gridx = 0; gbc.gridy = 2; form.add(new JLabel("Due Date & Time:"), gbc);
+        gbc.gridx = 1; form.add(dateSpinner, gbc);
+
+        gbc.gridx = 1; gbc.gridy = 3; form.add(addBtn, gbc);
+        gbc.gridy = 4;                form.add(completeBtn, gbc);
+        gbc.gridy = 5;                form.add(deleteBtn, gbc);
+        gbc.gridy = 6;                form.add(refreshBtn, gbc);
+
+        panel.add(form, BorderLayout.WEST);
+
+        // ── Center (sort bar + table) ──────────────────────────────
+        JPanel centerPanel = new JPanel(new BorderLayout());
+
+        JPanel sortPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 8));
+        sortPanel.setBorder(BorderFactory.createTitledBorder("Sort Tasks"));
+
+        JLabel sortLabel = new JLabel("Sort By:");
+        sortLabel.setFont(new Font("Arial", Font.BOLD, 13));
+
+        String[] sortOptions = {"Priority", "Due Date", "Title (A-Z)", "Title (Z-A)", "Status", "ID"};
+        JComboBox<String> sortBox = new JComboBox<>(sortOptions);
+        sortBox.setPreferredSize(new Dimension(160, 28));
+
+        JButton sortBtn = new JButton("Apply Sort");
+
+        JLabel activeSortLabel = new JLabel("Active: Priority");
+        activeSortLabel.setFont(new Font("Arial", Font.ITALIC, 12));
+        activeSortLabel.setForeground(new Color(80, 80, 180));
+
+        sortPanel.add(sortLabel);
+        sortPanel.add(sortBox);
+        sortPanel.add(sortBtn);
+        sortPanel.add(Box.createHorizontalStrut(15));
+        sortPanel.add(activeSortLabel);
+
+        centerPanel.add(sortPanel, BorderLayout.NORTH);
+
+        // Table
+        String[] columns = {"ID", "Title", "Priority", "Status", "Due Date"};
+        tableModel = new DefaultTableModel(columns, 0) {
+            public boolean isCellEditable(int r, int c) { return false; }
+        };
+        table = new JTable(tableModel);
+        table.setRowHeight(26);
+        table.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        table.getTableHeader().setFont(new Font("Arial", Font.BOLD, 13));
+
+        table.getColumnModel().getColumn(0).setPreferredWidth(40);
+        table.getColumnModel().getColumn(1).setPreferredWidth(210);
+        table.getColumnModel().getColumn(2).setPreferredWidth(80);
+        table.getColumnModel().getColumn(3).setPreferredWidth(90);
+        table.getColumnModel().getColumn(4).setPreferredWidth(175);
+
+        // Color renderer
+        table.setDefaultRenderer(Object.class, new DefaultTableCellRenderer() {
+            public Component getTableCellRendererComponent(JTable t, Object val,
+                    boolean sel, boolean focus, int row, int col) {
+                Component c = super.getTableCellRendererComponent(t, val, sel, focus, row, col);
+                String priority = t.getValueAt(row, 2).toString();
+                String status   = t.getValueAt(row, 3).toString();
+                Color base;
+                if (status.equals("Completed"))    base = new Color(144, 238, 144);
+                else if (priority.equals("High"))   base = new Color(255, 102, 102);
+                else if (priority.equals("Medium")) base = new Color(255, 178, 102);
+                else                                base = new Color(255, 255, 153);
+                c.setBackground(sel ? base.darker() : base);
+                return c;
+            }
+        });
+
+        centerPanel.add(new JScrollPane(table), BorderLayout.CENTER);
+        panel.add(centerPanel, BorderLayout.CENTER);
+
+        // ── Status Bar (bottom) ────────────────────────────────────
+        statusBar = new JLabel(" Connecting to MySQL...");
+        statusBar.setFont(new Font("Arial", Font.PLAIN, 12));
+        statusBar.setBorder(BorderFactory.createCompoundBorder(
+            BorderFactory.createMatteBorder(1, 0, 0, 0, Color.LIGHT_GRAY),
+            BorderFactory.createEmptyBorder(4, 6, 4, 6)
+        ));
+        panel.add(statusBar, BorderLayout.SOUTH);
+
+        add(panel);
+        setVisible(true);
+
+        // Load tasks from DB after UI is shown
+        loadTasksFromDB();
+
+        // ── Button Actions ─────────────────────────────────────────
+
+        // SORT
+        sortBtn.addActionListener(e -> {
+            currentSort = sortBox.getSelectedItem().toString();
+            sortTasks(currentSort);
+            refreshTable();
+            activeSortLabel.setText("Active: " + currentSort);
+        });
+
+        // ADD
+        addBtn.addActionListener(e -> {
+            String title      = titleField.getText().trim();
+            String priority   = priorityBox.getSelectedItem().toString();
+            Date selectedDate = (Date) dateSpinner.getValue();
+
+            if (title.isEmpty()) {
+                JOptionPane.showMessageDialog(this, "Please enter a task title!");
+                return;
+            }
+            if (selectedDate.before(new Date())) {
+                JOptionPane.showMessageDialog(this, "Cannot select a past date/time!");
+                return;
+            }
+            Calendar cal = Calendar.getInstance();
+            cal.add(Calendar.YEAR, 1);
+            if (selectedDate.after(cal.getTime())) {
+                JOptionPane.showMessageDialog(this, "Due date cannot be more than 1 year from today!");
+                return;
+            }
+
+            // Check for duplicate title (case-insensitive) — warn but allow
+            boolean isDuplicate = taskList.stream()
+                .anyMatch(t -> t.getTitle().equalsIgnoreCase(title));
+            if (isDuplicate) {
+                int choice = JOptionPane.showConfirmDialog(this,
+                    "A task named \"" + title + "\" already exists.\n" +
+                    "Do you still want to add it?",
+                    "Duplicate Task Name", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
+                if (choice != JOptionPane.YES_OPTION) return;
+            }
+
+            try {
+                // Insert into MySQL, get back the real auto-increment ID
+                int newId = TaskDAO.insertTask(title, priority, selectedDate);
+                Task task = new Task(newId, title, priority, "Pending", selectedDate);
+                taskList.add(task);
+                sortTasks(currentSort);
+                refreshTable();
+                titleField.setText("");
+                setStatus("Task \"" + title + "\" saved to MySQL (ID=" + newId + ").", new Color(0, 130, 0));
+            } catch (SQLException ex) {
+                setStatus("DB Error on insert: " + ex.getMessage(), Color.RED);
+                JOptionPane.showMessageDialog(this, "Failed to save task:\n" + ex.getMessage(),
+                    "Database Error", JOptionPane.ERROR_MESSAGE);
+            }
+        });
+
+        // COMPLETE
+        completeBtn.addActionListener(e -> {
+            Task task = getTaskFromSelectedRow();
+            if (task == null) {
+                JOptionPane.showMessageDialog(this, "Please select a task to mark as complete!");
+                return;
+            }
+            if (task.getStatus().equals("Completed")) {
+                JOptionPane.showMessageDialog(this, "This task is already completed!");
+                return;
+            }
+            try {
+                TaskDAO.updateStatus(task.getId(), "Completed");
+                task.setStatus("Completed");
+                sortTasks(currentSort);
+                refreshTable();
+                setStatus("Task ID=" + task.getId() + " marked as Completed in MySQL.", new Color(0, 130, 0));
+            } catch (SQLException ex) {
+                setStatus("DB Error on update: " + ex.getMessage(), Color.RED);
+                JOptionPane.showMessageDialog(this, "Failed to update task:\n" + ex.getMessage(),
+                    "Database Error", JOptionPane.ERROR_MESSAGE);
+            }
+        });
+
+        // DELETE
+        deleteBtn.addActionListener(e -> {
+            Task task = getTaskFromSelectedRow();
+            if (task == null) {
+                JOptionPane.showMessageDialog(this, "Please select a task to delete!");
+                return;
+            }
+            int confirm = JOptionPane.showConfirmDialog(this,
+                "Delete task: \"" + task.getTitle() + "\"?",
+                "Confirm Delete", JOptionPane.YES_NO_OPTION);
+            if (confirm == JOptionPane.YES_OPTION) {
+                try {
+                    TaskDAO.deleteTask(task.getId());
+                    loadTasksFromDB();  // Reload from DB so IDs stay in sync
+                    setStatus("Task \"" + task.getTitle() + "\" deleted from MySQL.", new Color(180, 60, 60));
+                } catch (SQLException ex) {
+                    setStatus("DB Error on delete: " + ex.getMessage(), Color.RED);
+                    JOptionPane.showMessageDialog(this, "Failed to delete task:\n" + ex.getMessage(),
+                        "Database Error", JOptionPane.ERROR_MESSAGE);
+                }
+            }
+        });
+
+        // REFRESH
+        refreshBtn.addActionListener(e -> loadTasksFromDB());
+    }
+
+    // ================================================================
+    public static void main(String[] args) {
+        SwingUtilities.invokeLater(TaskManagerUI::new);
+    }
+}
